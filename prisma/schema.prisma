@@ -1,0 +1,217 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum KycStatus {
+  unverified
+  pending
+  verified
+}
+
+enum WalletStatus {
+  active
+  frozen
+  closed
+}
+
+enum LedgerAccountType {
+  available
+}
+
+enum JournalType {
+  transfer
+  cash_in
+  cash_out
+  payment_request
+  adjustment
+}
+
+enum LedgerDirection {
+  debit
+  credit
+}
+
+enum TransferStatus {
+  pending
+  completed
+  failed
+  reversed
+}
+
+enum PaymentRequestStatus {
+  open
+  paid
+  expired
+  cancelled
+}
+
+enum OtpPurpose {
+  login
+  phone_change
+}
+
+model User {
+  id           String    @id @default(cuid())
+  phoneE164    String    @unique
+  displayName  String?
+  countryCode  String    @default("BD")
+  kycStatus    KycStatus @default(unverified)
+  pinHash      String?
+  avatarMime   String?
+  avatarBytes  Bytes?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  wallet        Wallet?
+  refreshTokens RefreshToken[]
+  paymentRequests PaymentRequest[] @relation("Requester")
+  otpChallenges OtpChallenge[]
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  revokedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+}
+
+model OtpChallenge {
+  id         String     @id @default(cuid())
+  phoneE164  String
+  codeHash   String
+  purpose    OtpPurpose @default(login)
+  userId     String?
+  expiresAt  DateTime
+  attempts   Int        @default(0)
+  consumedAt DateTime?
+  createdAt  DateTime   @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([phoneE164])
+  @@index([userId, purpose])
+}
+
+model Wallet {
+  id               String       @id @default(cuid())
+  userId           String       @unique
+  currency         String       @default("BDT")
+  status           WalletStatus @default(active)
+  cachedBalanceMinor BigInt     @default(0)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ledgerAccounts LedgerAccount[]
+  transfersFrom  Transfer[]      @relation("FromWallet")
+  transfersTo    Transfer[]      @relation("ToWallet")
+  cashOutsFrom   CashOut[]       @relation("CashOutFromWallet")
+  cashOutsTo     CashOut[]       @relation("CashOutToWallet")
+}
+
+model LedgerAccount {
+  id        String            @id @default(cuid())
+  walletId  String
+  type      LedgerAccountType @default(available)
+  createdAt DateTime          @default(now())
+
+  wallet Wallet       @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  lines  LedgerLine[]
+
+  @@unique([walletId, type])
+}
+
+model JournalEntry {
+  id         String      @id @default(cuid())
+  transferId String?     @unique
+  cashOutId  String?     @unique
+  type       JournalType
+  createdAt  DateTime    @default(now())
+
+  transfer Transfer?    @relation(fields: [transferId], references: [id])
+  cashOut  CashOut?     @relation(fields: [cashOutId], references: [id])
+  lines    LedgerLine[]
+}
+
+model LedgerLine {
+  id          String          @id @default(cuid())
+  journalId   String
+  accountId   String
+  direction   LedgerDirection
+  amountMinor BigInt
+  currency    String          @default("BDT")
+
+  journal JournalEntry  @relation(fields: [journalId], references: [id], onDelete: Cascade)
+  account LedgerAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([journalId])
+}
+
+model Transfer {
+  id             String         @id @default(cuid())
+  fromWalletId   String
+  toWalletId     String
+  amountMinor    BigInt
+  feeMinor       BigInt         @default(0)
+  note           String?
+  status         TransferStatus @default(pending)
+  idempotencyKey String
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  fromWallet Wallet       @relation("FromWallet", fields: [fromWalletId], references: [id])
+  toWallet   Wallet       @relation("ToWallet", fields: [toWalletId], references: [id])
+  journal    JournalEntry?
+
+  @@unique([fromWalletId, idempotencyKey])
+  @@index([toWalletId])
+  @@index([createdAt])
+}
+
+model CashOut {
+  id             String         @id @default(cuid())
+  fromWalletId   String
+  toWalletId     String
+  amountMinor    BigInt
+  feeMinor       BigInt         @default(0)
+  note           String?
+  status         TransferStatus @default(pending)
+  idempotencyKey String
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  fromWallet Wallet       @relation("CashOutFromWallet", fields: [fromWalletId], references: [id])
+  toWallet   Wallet       @relation("CashOutToWallet", fields: [toWalletId], references: [id])
+  journal    JournalEntry?
+
+  @@unique([fromWalletId, idempotencyKey])
+  @@index([toWalletId])
+  @@index([createdAt])
+}
+
+model PaymentRequest {
+  id          String               @id @default(cuid())
+  requesterId String
+  amountMinor BigInt?
+  note        String?
+  status      PaymentRequestStatus @default(open)
+  expiresAt   DateTime?
+  createdAt   DateTime             @default(now())
+
+  requester User @relation("Requester", fields: [requesterId], references: [id], onDelete: Cascade)
+
+  @@index([requesterId])
+}
